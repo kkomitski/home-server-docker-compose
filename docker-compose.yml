@@ -1,0 +1,251 @@
+# version: '3.7'
+
+  # PORTS
+  # 8581 - Homebridge
+  # 8096 - Jellyfin (streaming client)
+  # 5055 - Jellyseer
+  # 8112 - Deluge (torrent)
+  # 9000 - Portainer (docker) 
+  # 9696 - Prowlarr
+  # 7878 - Radarr
+  # 8989 - Sonarr
+  # 5055 - Sonarr
+  # 6789 - NZBGet>
+  
+networks:
+  default_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.1.0/24
+
+  withVPN:
+    driver: bridge
+    enable_ipv6: false # Disable IPv6 only on the VPN network
+    ipam:
+      config:
+        - subnet: 172.25.2.0/24
+
+services:
+  # 9000
+  portainer:
+    networks:
+      - default_network
+    container_name: portainer
+    image: portainer/portainer-ce
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./volumes/portainer/data:/data
+
+  jellyseerr:
+    ports:
+      - 5055:5055
+    dns:
+    - 1.0.0.1
+    image: fallenbagel/jellyseerr:latest
+    networks:
+      - default_network
+    container_name: jellyseerr
+    environment:
+      - LOG_LEVEL=debug
+      - TZ=Europe/London
+    volumes:
+      - ./services/jellyseerr:/app/config
+    devices:
+      - /dev/ttyUSB0:/dev/ttyUSB0
+    restart: unless-stopped
+
+  # 8096
+  jellyfin:
+    image: ghcr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    networks:
+      - default_network
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - UMASK=002 #optional
+    restart: unless-stopped
+    volumes:
+      - ./services/jellyfin:/config
+      - ./storage/media:/data
+    ports:
+      - 8096:8096
+      - 8920:8920 #optional
+      - 7359:7359/udp #optional
+      - 1900:1900/udp #optional
+
+# 720p - 700-800MB (max 1.6gb) 350-400 (max 800)
+# 1080p - 1.6-2 (max 4gb) 800-1000 (max 2gb)
+# 2160p - 6.3-10 (max 18gb) 3.2-5gb (max 9)
+  # VPN setup
+  vpn:
+    image: qmcgaw/gluetun
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - VPN_SERVICE_PROVIDER=surfshark
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=0EfFCaapDWPRVMN+vQao3GYP74+oSvmAmTGvE2Pgz2w=
+      - WIREGUARD_ADDRESSES=10.14.0.2/16
+      - SERVER_COUNTRIES=United Kingdom
+      - SERVER_CITY=London
+    ports:
+      - "8085:8085"               # sabnzbd
+      - "8080:8080"               # qBittorrent 8081
+      - "6881:6881"               # qBittorrent 6881
+      - "6881:6881/udp"           # qBittorrent 6886/udp
+      - "9696:9696/tcp"           # Prowlarr (maybe add back in 0.0.0.0)
+      - "7878:7878"               # Radarr
+      - "8989:8989"               # Sonarr
+      - "8191:8191"               # FlareSolverr
+      # - "5055:5055"               # Jellseerr
+      # - "6789:6789"             # NZBGet
+      # - "8123:8123"               # Home Assistant
+      - "51413:51413/tcp"         # Default
+      - "51413:51413/udp"         # Default
+    networks:
+      - withVPN
+    dns:
+    - 1.0.0.1
+    restart: unless-stopped
+
+  # 8080
+  qbittorrent:
+    depends_on:
+      - vpn
+    network_mode: service:vpn
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - WEBUI_PORT=8080
+      - TORRENTING_PORT=6881
+      - UMASK=002
+    volumes:
+      - ./services/qbittorrent:/config
+      - ./storage/torrents:/data/torrents
+    restart: unless-stopped
+
+  nzbget:
+    networks:
+      default_network:
+        ipv4_address: 172.25.1.12
+      withVPN:
+        ipv4_address: 172.25.2.22
+    dns:
+    - 1.0.0.1
+    image: ghcr.io/linuxserver/nzbget:latest
+    container_name: nzbget
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - UMASK=002
+    volumes:
+      - ./services/nzbget:/config
+      - ./storage/usenet:/data/usenet
+    ports:
+      - 6789:6789
+    restart: unless-stopped
+
+  # 9696
+  prowlarr:
+    depends_on:
+      - vpn
+    network_mode: service:vpn
+    container_name: prowlarr
+    image: ghcr.io/linuxserver/prowlarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - UMASK=002
+    volumes:
+      - ./services/prowlarr:/config
+    restart: unless-stopped
+
+  # 7878
+  radarr:
+    depends_on:
+      - vpn
+    network_mode: service:vpn
+    container_name: radarr
+    # image: linuxserver/radarr
+    image: ghcr.io/linuxserver/radarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - UMASK=002
+    volumes:
+      - ./services/radarr:/config
+      - ./storage:/data
+      # - ./storage/Movies:/movies
+      # - ./storage/Downloads:/downloads
+    restart: unless-stopped
+
+  # 8989
+  sonarr:
+    depends_on:
+      - vpn
+    network_mode: service:vpn
+    container_name: sonarr
+    # image: linuxserver/sonarr
+    image: ghcr.io/linuxserver/sonarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/London
+      - UMASK=002
+    volumes:
+      - ./services/sonarr:/config
+      - ./storage:/data
+    restart: unless-stopped
+  
+  #8191    
+  flaresolverr:
+    depends_on:
+      - vpn
+    network_mode: service:vpn
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - LOG_HTML=${LOG_HTML:-false}
+      - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}
+      - TZ=Europe/London
+    # ports:
+    #   - "${PORT:-8191}:8191"
+    restart: unless-stopped
+
+  # 8123
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    volumes:
+      - ./services/homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+  # homeassistant:
+  #   container_name: homeassistant
+  #   image: ghcr.io/home-assistant/home-assistant:stable
+  #   volumes:
+  #     - ./services/homeassistant:/config
+  #     - /etc/localtime:/etc/localtime:ro
+  #     - /run/dbus:/run/dbus:ro
+  #   restart: unless-stopped
+  #   privileged: true
+  #   networks:
+  #     - default_network
+  #   ports:
+  #     - "8123:8123"
